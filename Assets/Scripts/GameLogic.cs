@@ -31,7 +31,7 @@ public class Round
 
 public class GameLogic : MonoBehaviour
 {
-    public int m_giftCount = 4;
+	public int m_giftCount = 4;
 	public int m_maxDifference = 2;
 	public List<string> names;
 
@@ -60,6 +60,8 @@ public class GameLogic : MonoBehaviour
 
 	private int m_stageCount = 0;
 
+	private string m_sanityCheck;
+
 	static public List<string> m_shuffleNames = new List<string>();
 
 	private void Awake()
@@ -87,7 +89,7 @@ public class GameLogic : MonoBehaviour
 			m_guiStyle = new GUIStyle(GUI.skin.label);
 			m_guiStyle.fontSize = 18;              // ← change this
 			m_guiStyle.alignment = TextAnchor.MiddleLeft;
-			m_guiStyle.normal.textColor = Color.white;
+			m_guiStyle.normal.textColor = Color.red;
 
 			m_guiStyleGreen = new GUIStyle(GUI.skin.label);
 			m_guiStyleGreen.fontSize = 18;              // ← change this
@@ -100,7 +102,7 @@ public class GameLogic : MonoBehaviour
 
 		// Optional background box
 		GUI.Box(
-			new Rect(x - 5, y - 5, PanelWidth + 10, m_players.Count * LineHeight + 30),
+			new Rect(x - 5, y - 5, PanelWidth + 10, (m_players.Count + 1) * LineHeight + 30),
 			"Players"
 		);
 
@@ -116,11 +118,17 @@ public class GameLogic : MonoBehaviour
 			GUI.Label(
 				new Rect(x, y, PanelWidth, LineHeight),
 				line,
-				m_players[i].m_presented ? m_guiStyleGreen : m_guiStyle
+				(m_players[i].m_presented && m_players[i].m_giftCount == m_giftCount) ? m_guiStyleGreen : m_guiStyle
 			);
 
 			y += LineHeight;
 		}
+
+		GUI.Label(
+			new Rect(x, y, PanelWidth, LineHeight),
+			m_sanityCheck,
+			m_guiStyle
+		);
 	}
 
 	private void ClearTheBoard()
@@ -140,6 +148,11 @@ public class GameLogic : MonoBehaviour
 		var keyboard = Keyboard.current;
 		if (keyboard == null)
 			return;
+
+		if (keyboard.escapeKey.wasPressedThisFrame)
+		{
+			Exit();
+		}
 
 		if (keyboard.spaceKey.wasPressedThisFrame)
 		{
@@ -289,6 +302,60 @@ public class GameLogic : MonoBehaviour
 			Debug.Log("replacin");
 			FixOneNull();
 		}
+
+		// sanity check
+		//m_rounds[4].m_receivers[2] = -1;
+		m_sanityCheck = "";
+		bool turnOn = false;
+
+		var checks = new int[m_players.Count];
+		for (int i = 0; i < m_rounds.Length; ++i)
+		{
+			var round = m_rounds[i];
+			for (int j = 0; j < m_players.Count; ++j)
+				checks[j] = 0;
+
+			if (round.m_presenter < 0)
+			{
+				m_sanityCheck = "Round " + i.ToString() + " has no presenter.";
+				turnOn = true;
+				break;
+			}
+
+			checks[round.m_presenter]++;
+			for (int j = 0; j < round.m_receivers.Length && !turnOn; ++j)
+			{
+				int index = round.m_receivers[j];
+				if (index < 0)
+				{
+					m_sanityCheck = "Round " + i.ToString() + " missing player.";
+					turnOn = true;
+					break;
+				}
+			}
+
+			for (int j = 0; j < m_players.Count && !turnOn; ++j)
+			{
+				if (checks[j] > 1)
+				{
+					m_sanityCheck = "Round " + i.ToString() + " has duplicates.";
+					turnOn = true;
+					break;
+				}
+			}
+		}
+
+		if (ComputeGiftCounts() > 0)
+		{
+			if (!turnOn)
+			{
+				m_sanityCheck = "Count error!";
+				turnOn = true;
+			}
+		}
+
+		if (turnOn)
+			m_debug = true;
 	}
 
 	private void FixOneNull()
@@ -460,6 +527,20 @@ public class GameLogic : MonoBehaviour
 					}
 				}
 			}
+		}
+	}
+
+	private void Exit()
+	{
+		if (m_round < 0 || m_round >= m_rounds.Length)
+		{
+#if UNITY_EDITOR
+			// Stop play mode in the editor
+			UnityEditor.EditorApplication.isPlaying = false;
+#else
+			// Quit the built application
+			Application.Quit();
+#endif
 		}
 	}
 }
