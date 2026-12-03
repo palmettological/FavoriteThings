@@ -7,6 +7,7 @@
 /[Oo]bj/
 /[Bb]uild/
 /[Bb]uilds/
+/[Bb]uild_*/
 /[Ll]ogs/
 /[Uu]ser[Ss]ettings/
 
@@ -35,6 +36,7 @@ ExportedObj/
 *.csproj
 *.unityproj
 *.sln
+*.slnx
 *.suo
 *.tmp
 *.user
@@ -73,3 +75,5 @@ crashlytics-build.properties
 
 # Visual Studio Build
 x64/
+# written by the setup screen at the start of each party
+last-seed.txt

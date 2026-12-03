@@ -2,7 +2,6 @@
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using static UnityEditor.Experimental.GraphView.GraphView;
 
 public class Player
 {
@@ -32,6 +31,8 @@ public class Round
 public class GameLogic : MonoBehaviour
 {
 	public int m_giftCount = 4;
+	[Tooltip("Most gifts per person allowed on the setup screen. Extra recipient slots are added at startup to match.")]
+	public int m_maxGiftCount = 7;
 	public int m_maxDifference = 2;
 	public List<string> names;
 
@@ -43,6 +44,7 @@ public class GameLogic : MonoBehaviour
 	public GameObject m_start;
 	public GameObject m_merryChristmas;
 
+	[Tooltip("Set from the setup screen each party; shown in the debug panel (press 8).")]
 	public int m_seed = -1;
 	public bool m_debug = false;
 
@@ -62,22 +64,80 @@ public class GameLogic : MonoBehaviour
 
 	private string m_sanityCheck;
 
+	private bool m_started = false;
+
+	public int ReceiverSlotCount => m_receiverNames != null ? m_receiverNames.childCount : 0;
+	public TMP_FontAsset TitleFont =>
+		m_presenterName != null ? m_presenterName.GetComponent<TextMeshProUGUI>()?.font : null;
+
 	static public List<string> m_shuffleNames = new List<string>();
 
 	private void Awake()
 	{
 		names ??= new List<string>();
+
+		AddReceiverSlots();
+
+		if (GetComponent<SetupScreen>() == null)
+			gameObject.AddComponent<SetupScreen>();
 	}
 
 	private void Start()
 	{
-		if (m_seed >= 0)
+		// nothing is shown until the guest list is entered on the setup screen
+		ClearTheBoard();
+		m_presenter.SetActive(false);
+		m_recipients.SetActive(false);
+		m_start.SetActive(false);
+		m_merryChristmas.SetActive(false);
+	}
+
+	// The scene has a few hand-placed recipient slots; clone the last one, continuing
+	// the same step between the last two, until there's one slot per gift.
+	private void AddReceiverSlots()
+	{
+		int count = m_receiverNames.childCount;
+		if (count < 2)
+			return;
+
+		var last = (RectTransform)m_receiverNames.GetChild(count - 1);
+		var prev = (RectTransform)m_receiverNames.GetChild(count - 2);
+		Vector2 step = last.anchoredPosition - prev.anchoredPosition;
+
+		while (m_receiverNames.childCount < m_maxGiftCount)
 		{
-			Random.InitState(m_seed);
+			var slot = (RectTransform)Instantiate(last, m_receiverNames);
+			slot.anchoredPosition = last.anchoredPosition + step;
+			slot.name = (m_receiverNames.childCount).ToString();
+			last = slot;
+		}
+	}
+
+	public void BeginGame(List<string> newNames, int giftCount, int seed)
+	{
+		m_seed = seed;
+		names = new List<string>(newNames);
+		m_giftCount = giftCount;
+
+		m_round = -1;
+		m_stageCount = 0;
+
+		Random.InitState(m_seed);
+
+		m_players.Clear();
+		m_shuffleNames.Clear();
+		ComputeTheGame();
+
+		if (!IsScheduleValid())
+		{
+			m_sanityCheck = "Schedule check failed!";
+			m_debug = true;
 		}
 
-		ComputeTheGame();
 		ClearTheBoard();
+		ShowRound();
+
+		m_started = true;
 	}
 
 	void OnGUI()
@@ -103,7 +163,7 @@ public class GameLogic : MonoBehaviour
 		// Optional background box
 		GUI.Box(
 			new Rect(x - 5, y - 5, PanelWidth + 10, (m_players.Count + 1) * LineHeight + 30),
-			"Players"
+			$"Players  (seed {m_seed})"
 		);
 
 		y += 20f;
@@ -146,7 +206,7 @@ public class GameLogic : MonoBehaviour
 	private void Update()
 	{
 		var keyboard = Keyboard.current;
-		if (keyboard == null)
+		if (keyboard == null || !m_started)
 			return;
 
 		if (keyboard.escapeKey.wasPressedThisFrame)
@@ -168,6 +228,12 @@ public class GameLogic : MonoBehaviour
 		{
 			OnRight();
 		}
+
+		if (keyboard.digit8Key.wasPressedThisFrame)
+		{
+			m_debug = !m_debug;
+		}
+
 	}
 
 	private void OnSpace()
@@ -231,186 +297,125 @@ public class GameLogic : MonoBehaviour
 		var first = m_players[0];
 		m_players.RemoveAt(0);
 
-		for (int i = m_players.Count - 1; i > 0; i--)
+		for (int k = 0; k < m_players.Count; ++k)
 		{
-			int j = Random.Range(0, i + 1);
-			(m_players[i], m_players[j]) = (m_players[j], m_players[i]);
+			for (int i = m_players.Count - 1; i > 0; i--)
+			{
+				int j = Random.Range(0, i + 1);
+				(m_players[i], m_players[j]) = (m_players[j], m_players[i]);
+			}
 		}
 		m_players.Insert(0, first);
 
 
-		// make the rounds
-		m_rounds = new Round[m_players.Count];
-		for (int i = 0; i < m_rounds.Length; i++)
+		int n = m_players.Count;
+
+		// gives[r, p]: does the presenter of round r give a gift to player p?
+		// Start from a pattern that already follows every rule: each presenter
+		// gives to the next m_giftCount presenters, wrapping around to the host.
+		var gives = new bool[n, n];
+		var swappable = new List<int>[n]; // round r's gifts other than the fixed next-presenter one
+		for (int r = 0; r < n; ++r)
 		{
-			var round = new Round();
-
-			round.m_presenter = -1;
-
-			round.m_receivers = new int[m_giftCount];
-			for (int j = 0; j < m_giftCount; j++)
+			swappable[r] = new List<int>();
+			for (int k = 1; k <= m_giftCount; ++k)
 			{
-				round.m_receivers[j] = -1;
-			}
-
-			m_rounds[i] = round;
-		}
-
-		// assign the presenters
-		for (int i = 0; i < m_players.Count; i++)
-		{
-			m_rounds[i].m_presenter = i;
-			m_players[i].m_presented = true;
-			if (i > 0)
-			{
-				m_rounds[i - 1].m_receivers[0] = i;
-				//m_players[i].m_giftCount++;
+				int p = (r + k) % n;
+				gives[r, p] = true;
+				if (!IsNextPresenter(r, p))
+					swappable[r].Add(p);
 			}
 		}
 
-		// assign the rest of the receivers
-		var shuffled = new List<int>();
-		for (int i = 0; i < m_players.Count; ++i)
+		// Shuffle it with swaps that keep every rule intact: round a's gift to x and
+		// round b's gift to y become a->y and b->x. Everyone still gets exactly
+		// m_giftCount gifts, no one appears twice in a round, no one gives to themselves,
+		// and the next presenter is always among each round's receivers.
+		int swaps = n * m_giftCount * 100;
+		for (int t = 0; t < swaps; ++t)
 		{
-			shuffled.Add(i);
+			int a = Random.Range(0, n);
+			int b = Random.Range(0, n);
+			if (a == b || swappable[a].Count == 0 || swappable[b].Count == 0)
+				continue;
+
+			int ix = Random.Range(0, swappable[a].Count);
+			int iy = Random.Range(0, swappable[b].Count);
+			int x = swappable[a][ix];
+			int y = swappable[b][iy];
+
+			if (y == a || x == b || gives[a, y] || gives[b, x])
+				continue;
+
+			gives[a, x] = gives[b, y] = false;
+			gives[a, y] = gives[b, x] = true;
+			swappable[a][ix] = y;
+			swappable[b][iy] = x;
 		}
 
-		// host needs to go in somewhere
-		int where = UnityEngine.Random.Range(1, m_rounds.Length);
-		m_rounds[where].m_receivers[1] = 0;
-
-		// fill'er up
-		for (int pass = 0; pass < 3; ++pass)
+		// turn it into rounds: the rest in random order, then the next presenter drawn
+		// last, so their name leads straight into their own turn
+		m_rounds = new Round[n];
+		for (int r = 0; r < n; ++r)
 		{
-			for (int i = shuffled.Count - 1; i > 0; i--)
+			var others = new List<int>();
+			for (int p = 0; p < n; ++p)
+			{
+				if (gives[r, p] && !IsNextPresenter(r, p))
+					others.Add(p);
+			}
+
+			for (int i = others.Count - 1; i > 0; i--)
 			{
 				int j = Random.Range(0, i + 1);
-				(shuffled[i], shuffled[j]) = (shuffled[j], shuffled[i]);
+				(others[i], others[j]) = (others[j], others[i]);
 			}
 
-			for (int p = 0; p < shuffled.Count; ++p)
+			var round = new Round
 			{
-				var index = shuffled[p];
+				m_presenter = r,
+				m_receivers = new int[m_giftCount]
+			};
+			m_players[r].m_presented = true;
 
-				PlaceIndex(index);
-			}
+			int slot = 0;
+			foreach (int p in others)
+				round.m_receivers[slot++] = p;
+			if (r + 1 < n)
+				round.m_receivers[slot++] = r + 1;
+
+			m_rounds[r] = round;
 		}
 
-		// stats
-		while (ComputeGiftCounts() > 0)
-		{
-			Debug.Log("replacin");
-			FixOneNull();
-		}
-
-		// sanity check
-		//m_rounds[4].m_receivers[2] = -1;
+		ComputeGiftCounts(); // fills in per-player counts for the debug panel
 		m_sanityCheck = "";
-		bool turnOn = false;
-
-		var checks = new int[m_players.Count];
-		for (int i = 0; i < m_rounds.Length; ++i)
-		{
-			var round = m_rounds[i];
-			for (int j = 0; j < m_players.Count; ++j)
-				checks[j] = 0;
-
-			if (round.m_presenter < 0)
-			{
-				m_sanityCheck = "Round " + i.ToString() + " has no presenter.";
-				turnOn = true;
-				break;
-			}
-
-			checks[round.m_presenter]++;
-			for (int j = 0; j < round.m_receivers.Length && !turnOn; ++j)
-			{
-				int index = round.m_receivers[j];
-				if (index < 0)
-				{
-					m_sanityCheck = "Round " + i.ToString() + " missing player.";
-					turnOn = true;
-					break;
-				}
-			}
-
-			for (int j = 0; j < m_players.Count && !turnOn; ++j)
-			{
-				if (checks[j] > 1)
-				{
-					m_sanityCheck = "Round " + i.ToString() + " has duplicates.";
-					turnOn = true;
-					break;
-				}
-			}
-		}
-
-		if (ComputeGiftCounts() > 0)
-		{
-			if (!turnOn)
-			{
-				m_sanityCheck = "Count error!";
-				turnOn = true;
-			}
-		}
-
-		if (turnOn)
-			m_debug = true;
 	}
 
-	private void FixOneNull()
+	private bool IsNextPresenter(int round, int player)
 	{
-		int p = -1;
-		for (int i = 0; i < m_players.Count; ++i)
+		return round + 1 < m_players.Count && player == round + 1;
+	}
+
+	// every round: a presenter, all slots filled, no one twice, presenter not receiving;
+	// every player: exactly m_giftCount gifts
+	private bool IsScheduleValid()
+	{
+		var seen = new HashSet<int>();
+		foreach (var round in m_rounds)
 		{
-			if (m_players[i].m_giftCount != m_giftCount)
+			if (round.m_presenter < 0)
+				return false;
+
+			seen.Clear();
+			seen.Add(round.m_presenter);
+			foreach (int index in round.m_receivers)
 			{
-				p = i;
-				break;
+				if (index < 0 || !seen.Add(index))
+					return false;
 			}
 		}
 
-		for (int i = 0; i < m_rounds.Length; ++i)
-		{
-			var roundA = m_rounds[i];
-			for (int j = 0; j < m_giftCount; ++j)
-			{
-				int index = roundA.m_receivers[j];
-
-				if (index < 0)
-				{
-					for (int i2 = 0; i2 < m_rounds.Length; ++i2)
-					{
-						var roundB = m_rounds[i2];
-						if (roundB.m_presenter == p)
-							continue;
-
-						bool alreadyHere = false;
-						for (int j2 = 1; j2 < m_giftCount; ++j2)
-						{
-							if (roundB.m_receivers[j2] == p)
-							{
-								alreadyHere = true;
-								break;
-							}
-						}
-
-						if (!alreadyHere)
-						{
-							for (int j2 = 1; j2 < m_giftCount; ++j2)
-							{
-								if (roundB.m_receivers[j2] != p)
-								{
-									m_rounds[i].m_receivers[j] = roundB.m_receivers[j2];
-									roundB.m_receivers[j2] = p;
-									return;
-								}
-							}
-						}
-					}
-				}
-			}
-		}
+		return ComputeGiftCounts() == 0;
 	}
 
 	private int ComputeGiftCounts()
@@ -438,29 +443,6 @@ public class GameLogic : MonoBehaviour
 		}
 
 		return notDone;
-	}
-
-	private void PlaceIndex(int index)
-	{
-		bool found = false;
-		for (int i = 0; i < m_rounds.Length && !found; ++i)
-		{
-			if (i == index)
-				continue;
-
-			var round = m_rounds[i];
-			for (int j = 0; j < m_giftCount && !found; ++j)
-			{
-				if (round.m_receivers[j] == index)
-					break;
-
-				if (round.m_receivers[j] == -1)
-				{
-					round.m_receivers[j] = index;
-					found = true;
-				}
-			}
-		}
 	}
 
 	private void ShowRound()

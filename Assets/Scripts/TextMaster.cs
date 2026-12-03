@@ -1,5 +1,4 @@
 using TMPro;
-using UnityEditor.Search;
 using UnityEngine;
 
 public class TextMaster : MonoBehaviour
@@ -67,8 +66,6 @@ public class TextMaster : MonoBehaviour
 
 			float percent = (Time.time - m_showStartTime) / (m_showEndTime - m_showStartTime);
             float clamped = Mathf.Clamp01(percent);
-
-            Debug.Log(percent);
 
             var color = m_shadowText.color;
             color.a = 1.0f - clamped;
